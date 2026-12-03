@@ -12,8 +12,11 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
+import { isAdmin } from '../utils/roleHelper';
 
 function generateUUID() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -41,12 +44,14 @@ const SATUAN_OPTIONS = [
 ];
 
 export default function ProductsPage() {
+  const user = JSON.parse(localStorage.getItem('simpeba_user') || '{}');
+  const adminRole = isAdmin(user);
+
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [meta, setMeta] = useState({ current_page: 1, last_page: 1, total: 0, per_page: 20 });
   const [loading, setLoading] = useState(true);
 
-  // Filter & Pencarian
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -69,12 +74,28 @@ export default function ProductsPage() {
   const [formError, setFormError] = useState('');
   const [conflictProduct, setConflictProduct] = useState(null);
 
-  // Notifikasi Global
+  // Modal Edit Produk & Kelola Barcode
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editForm, setEditForm] = useState({
+    nama: '',
+    category_id: '',
+    satuan: 'pcs',
+    merek: '',
+    spesifikasi: '',
+  });
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [editSuccess, setEditSuccess] = useState('');
+
+  // Tambah Barcode Kemasan di Modal Edit
+  const [newBarcodeCode, setNewBarcodeCode] = useState('');
+  const [newBarcodeIsi, setNewBarcodeIsi] = useState(1);
+  const [barcodeSubmitting, setBarcodeSubmitting] = useState(false);
+
   const [globalError, setGlobalError] = useState('');
   const [globalSuccess, setGlobalSuccess] = useState('');
   const [eanWarning, setEanWarning] = useState('');
 
-  // Debounce pencarian 400ms
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery);
@@ -83,7 +104,6 @@ export default function ProductsPage() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Muat daftar kategori untuk dropdown filter & form
   useEffect(() => {
     let active = true;
     axiosClient
@@ -100,7 +120,6 @@ export default function ProductsPage() {
     };
   }, []);
 
-  // Fungsi muat ulang manual setelah tambah produk baru
   const reloadProducts = useCallback(async () => {
     try {
       const params = {
@@ -124,7 +143,6 @@ export default function ProductsPage() {
     }
   }, [page, sortBy, debouncedQuery, selectedCategory]);
 
-  // Efek utama pemuat daftar produk saat filter/halaman berubah
   useEffect(() => {
     let active = true;
 
@@ -206,10 +224,11 @@ export default function ProductsPage() {
       const warnings = response.data?.warnings;
 
       const internalBarcode = created?.barcodes?.find((b) => b.tipe === 'INTERNAL');
+      const internalCode = internalBarcode?.barcode || internalBarcode?.kode;
 
       setGlobalSuccess(
-        internalBarcode
-          ? `Barang "${created.nama}" berhasil ditambahkan dengan kode barcode internal: ${internalBarcode.kode}.`
+        internalCode
+          ? `Barang "${created.nama}" berhasil ditambahkan dengan kode barcode internal: ${internalCode}.`
           : `Barang "${created.nama}" berhasil ditambahkan ke katalog.`
       );
 
@@ -237,6 +256,145 @@ export default function ProductsPage() {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Buka Modal Edit Produk
+  const openEditModal = (product) => {
+    setEditingProduct(product);
+    setEditForm({
+      nama: product.nama || '',
+      category_id: product.category?.id ? String(product.category.id) : '',
+      satuan: product.satuan || 'pcs',
+      merek: product.merek || '',
+      spesifikasi: product.spesifikasi || '',
+    });
+    setEditError('');
+    setEditSuccess('');
+    setNewBarcodeCode('');
+    setNewBarcodeIsi(1);
+  };
+
+  // Simpan Perubahan Produk (PATCH /products/{id})
+  const handleUpdateProduct = async (e) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+
+    setEditSubmitting(true);
+    setEditError('');
+    setEditSuccess('');
+
+    try {
+      const payload = {
+        nama: editForm.nama.trim(),
+        category_id: editForm.category_id ? Number(editForm.category_id) : null,
+        satuan: editForm.satuan.trim().toLowerCase(),
+        merek: editForm.merek.trim() || null,
+        spesifikasi: editForm.spesifikasi.trim() || null,
+      };
+
+      const response = await axiosClient.patch(`/products/${editingProduct.id}`, payload);
+      const updated = response.data?.data;
+
+      if (updated) {
+        setEditingProduct(updated);
+      }
+      setEditSuccess('Perubahan data barang berhasil disimpan.');
+      setGlobalSuccess(`Data barang "${editForm.nama.trim()}" berhasil diperbarui.`);
+      setLoading(true);
+      await reloadProducts();
+    } catch (err) {
+      if (err.response?.status === 403) {
+        setEditError('Hanya Administrator Gudang yang dapat mengubah data barang.');
+      } else if (err.response?.status === 422) {
+        const errors = err.response.data?.errors || {};
+        const firstField = Object.keys(errors)[0];
+        setEditError(
+          (firstField && errors[firstField]?.[0]) ||
+            err.response.data?.message ||
+            'Gagal memperbarui data barang.'
+        );
+      } else {
+        setEditError('Terjadi gangguan saat memperbarui data barang.');
+      }
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
+  // Tambah Barcode Kemasan ke Produk (POST /products/{id}/barcodes)
+  const handleAddBarcodeToProduct = async (e) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+
+    setBarcodeSubmitting(true);
+    setEditError('');
+    setEditSuccess('');
+
+    try {
+      const payload = {
+        isi_per_scan: Number(newBarcodeIsi) || 1,
+      };
+      if (newBarcodeCode.trim()) {
+        payload.barcode = newBarcodeCode.trim();
+      }
+
+      await axiosClient.post(`/products/${editingProduct.id}/barcodes`, payload);
+
+      // Muat ulang detail produk untuk menyegarkan daftar barcode
+      const detailRes = await axiosClient.get(`/products/${editingProduct.id}`);
+      if (detailRes.data?.data) {
+        setEditingProduct(detailRes.data.data);
+      }
+      setNewBarcodeCode('');
+      setNewBarcodeIsi(1);
+      setEditSuccess('Kode barcode baru berhasil ditambahkan ke barang ini.');
+      setLoading(true);
+      await reloadProducts();
+    } catch (err) {
+      if (err.response?.status === 409) {
+        setEditError('Kode barcode tersebut sudah terdaftar pada barang lain.');
+      } else if (err.response?.status === 422) {
+        const errors = err.response.data?.errors || {};
+        const firstField = Object.keys(errors)[0];
+        setEditError(
+          (firstField && errors[firstField]?.[0]) ||
+            err.response.data?.message ||
+            'Format barcode tidak valid.'
+        );
+      } else {
+        setEditError('Gagal menambahkan barcode baru.');
+      }
+    } finally {
+      setBarcodeSubmitting(false);
+    }
+  };
+
+  // Hapus Barcode dari Produk (DELETE /barcodes/{id})
+  const handleDeleteBarcode = async (barcodeId) => {
+    if (!editingProduct || !barcodeId) return;
+
+    setEditError('');
+    setEditSuccess('');
+
+    try {
+      await axiosClient.delete(`/barcodes/${barcodeId}`);
+      const detailRes = await axiosClient.get(`/products/${editingProduct.id}`);
+      if (detailRes.data?.data) {
+        setEditingProduct(detailRes.data.data);
+      }
+      setEditSuccess('Barcode berhasil dihapus dari barang.');
+      setLoading(true);
+      await reloadProducts();
+    } catch (err) {
+      if (err.response?.status === 422) {
+        setEditError(
+          err.response.data?.message ||
+            'Barcode terakhir tidak dapat dihapus (setiap barang wajib memiliki minimal 1 barcode).'
+        );
+      } else {
+        setEditError('Gagal menghapus barcode.');
+      }
     }
   };
 
@@ -371,6 +529,7 @@ export default function ProductsPage() {
                     <th className="py-3.5 px-6">Kategori</th>
                     <th className="py-3.5 px-6">Kode Barcode</th>
                     <th className="py-3.5 px-6 text-right">Stok Saat Ini</th>
+                    {adminRole && <th className="py-3.5 px-6 text-center w-24">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
@@ -394,20 +553,23 @@ export default function ProductsPage() {
                       <td className="py-3.5 px-6">
                         <div className="flex flex-wrap gap-1.5">
                           {Array.isArray(item.barcodes) && item.barcodes.length > 0 ? (
-                            item.barcodes.map((bc) => (
-                              <span
-                                key={bc.id || bc.kode}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono ${
-                                  bc.tipe === 'INTERNAL'
-                                    ? 'bg-emerald-50 text-[#008B45] border border-emerald-200'
-                                    : 'bg-slate-100 text-slate-700 border border-slate-200'
-                                }`}
-                              >
-                                <Barcode className="w-3 h-3" />
-                                {bc.kode}
-                                {bc.isi_per_scan > 1 && ` (×${bc.isi_per_scan})`}
-                              </span>
-                            ))
+                            item.barcodes.map((bc, idx) => {
+                              const codeText = bc.barcode || bc.kode || '-';
+                              return (
+                                <span
+                                  key={bc.id || codeText || idx}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-mono ${
+                                    bc.tipe === 'INTERNAL'
+                                      ? 'bg-emerald-50 text-[#008B45] border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  <Barcode className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{codeText}</span>
+                                  {bc.isi_per_scan > 1 && <span>(×{bc.isi_per_scan})</span>}
+                                </span>
+                              );
+                            })
                           ) : (
                             <span className="text-xs text-slate-400">-</span>
                           )}
@@ -424,6 +586,19 @@ export default function ProductsPage() {
                           {item.stok ?? 0} {item.satuan}
                         </span>
                       </td>
+                      {adminRole && (
+                        <td className="py-3.5 px-6 text-center">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            title="Edit Barang & Barcode"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-[#008B45] hover:text-white transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -627,6 +802,206 @@ export default function ProductsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Edit Produk & Kelola Multi-Barcode (Khusus ADMIN) */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full shadow-xl overflow-hidden my-8">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="font-bold text-slate-900">Edit Data Barang &amp; Barcode</h3>
+                <p className="text-xs text-slate-500 mt-0.5">ID Barang: #{editingProduct.id}</p>
+              </div>
+              <button
+                onClick={() => setEditingProduct(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6 max-h-[82vh] overflow-y-auto">
+              {editError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2 text-red-700 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {editSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2 text-emerald-800 text-xs">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#008B45]" />
+                  <span>{editSuccess}</span>
+                </div>
+              )}
+
+              {/* Form Ubah Informasi Barang */}
+              <form onSubmit={handleUpdateProduct} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nama Barang <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={200}
+                    value={editForm.nama}
+                    onChange={(e) => setEditForm({ ...editForm, nama: e.target.value })}
+                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Kategori Barang
+                    </label>
+                    <select
+                      value={editForm.category_id}
+                      onChange={(e) => setEditForm({ ...editForm, category_id: e.target.value })}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                    >
+                      <option value="">-- Tanpa Kategori --</option>
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.nama}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Satuan Dasar Stok
+                    </label>
+                    <select
+                      required
+                      value={editForm.satuan}
+                      onChange={(e) => setEditForm({ ...editForm, satuan: e.target.value })}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                    >
+                      {SATUAN_OPTIONS.map((sat) => (
+                        <option key={sat} value={sat}>
+                          {sat}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Satuan tidak bisa diubah jika barang sudah memiliki riwayat stok.
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Merek</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={editForm.merek}
+                    onChange={(e) => setEditForm({ ...editForm, merek: e.target.value })}
+                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Spesifikasi / Keterangan
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={editForm.spesifikasi}
+                    onChange={(e) => setEditForm({ ...editForm, spesifikasi: e.target.value })}
+                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={editSubmitting}
+                    className="px-5 py-2 rounded-lg bg-[#008B45] hover:bg-[#007339] disabled:bg-slate-400 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    {editSubmitting ? 'Menyimpan...' : 'Simpan Perubahan Data'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Bagian Kelola Multi-Barcode */}
+              <div className="pt-5 border-t border-slate-200 space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Daftar Barcode Terhubung ({editingProduct.barcodes?.length || 0})
+                </h4>
+
+                <div className="space-y-2">
+                  {Array.isArray(editingProduct.barcodes) &&
+                    editingProduct.barcodes.map((bc, idx) => {
+                      const codeText = bc.barcode || bc.kode || '-';
+                      return (
+                        <div
+                          key={bc.id || codeText || idx}
+                          className="flex items-center justify-between px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                        >
+                          <div className="flex items-center gap-2 font-mono">
+                            <Barcode className="w-4 h-4 text-[#008B45]" />
+                            <span className="font-semibold text-slate-900">{codeText}</span>
+                            <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-sans">
+                              {bc.tipe || 'PABRIK'} • Isi: {bc.isi_per_scan || 1}{' '}
+                              {editingProduct.satuan}
+                            </span>
+                          </div>
+
+                          {bc.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBarcode(bc.id)}
+                              title="Hapus Barcode"
+                              className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {/* Form Tambah Barcode Kemasan Baru */}
+                <form
+                  onSubmit={handleAddBarcodeToProduct}
+                  className="pt-2 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={64}
+                    value={newBarcodeCode}
+                    onChange={(e) => setNewBarcodeCode(e.target.value)}
+                    placeholder="Barcode dus/baru (kosong = UNM-)"
+                    className="sm:col-span-6 px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={newBarcodeIsi}
+                    onChange={(e) => setNewBarcodeIsi(e.target.value)}
+                    title="Isi per scan"
+                    className="sm:col-span-3 px-3 py-2 border border-slate-300 rounded-lg text-xs text-center focus:outline-none focus:ring-2 focus:ring-[#008B45]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={barcodeSubmitting}
+                    className="sm:col-span-3 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {barcodeSubmitting ? '...' : '+ Barcode'}
+                  </button>
+                </form>
+              </div>
+            </div>
           </div>
         </div>
       )}
