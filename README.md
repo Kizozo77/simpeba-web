@@ -1,16 +1,16 @@
-# React + Vite
+# SIMPeBa Web — Sistem Informasi Manajemen Pengadaan dan Barang Gudang
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Antarmuka web front-end untuk pengelolaan inventaris dan stok gudang **Universitas Malikussaleh** (SIMPeBa v1), terintegrasi dengan layanan REST API v1.2.2.
 
-Currently, two official plugins are available:
+## Fitur Utama (Versi 1)
+- **Autentikasi & Kendali Akses Berbasis Peran (`ADMIN` & `PENGINPUT`):** Pembatasan hak akses fitur sesuai peran pengguna.
+- **Manajemen Kategori Barang (`GET` & `POST /categories`):** Pengelolaan pengelompokan jenis inventaris gudang.
+- **Katalog & Master Barang (`GET` & `POST /products`):** Pencarian waktu nyata, filter kategori, pengurutan, paginasi, serta pendaftaran barang baru (mendukung *barcode* pabrik maupun pembuatan kode internal `UNM-` otomatis).
+- **Pemindaian Barcode & Pencatatan Stok (`GET /products/by-barcode` & `POST /stock-movements`):** Input `SALDO_AWAL` dan `PENYESUAIAN` stok fisik dengan kalkulasi konversi kemasan dan proteksi *idempotency* (`client_uuid`).
+- **Riwayat Mutasi Stok (`GET /stock-movements`):** Log audit transaksi stok dalam zona waktu WIB dengan filter multi-parameter.
+- **Cetak Label Barcode PDF A4 (`POST /labels/print`):** Pembuatan lembar label siap cetak ukuran A4 (tata letak Grid 3×8 dan Grid 4×10).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Cara Menjalankan di Lokal
+1. Instal dependensi:
+   ```bash
+   npm install
